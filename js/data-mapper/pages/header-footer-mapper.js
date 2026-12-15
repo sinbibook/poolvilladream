@@ -36,6 +36,30 @@ function consultText(v) {
   return v === undefined || v === null ? '' : String(v).trim();
 }
 
+  // 백오피스가 전달한 실시간 달력 링크가 http(s) URL일 때만 푸터에 노출한다.
+  function mapFooterCalendar(data) {
+    var homepageFields = data && data.homepage && data.homepage.customFields;
+    var fields = homepageFields || (data && data.customFields) || {};
+    var raw = fields.footer && fields.footer.calendarUrl;
+    var value = typeof raw === 'string' ? raw.trim() : '';
+    var valid = false;
+    if (/^https?:\/\//i.test(value)) {
+      try {
+        var parsed = new URL(value);
+        valid = (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !!parsed.hostname;
+      } catch (error) {
+        valid = false;
+      }
+    }
+    document.querySelectorAll('[data-calendar-wrap]').forEach(function (el) {
+      el.style.display = valid ? '' : 'none';
+    });
+    document.querySelectorAll('[data-calendar-link]').forEach(function (el) {
+      if (valid) el.setAttribute('href', value);
+      else el.removeAttribute('href');
+    });
+  }
+
 var HeaderFooterMapper = {
   // 숙소 한글명: customFields.property.name 우선, 없으면 property.name (C/D/E 동일 컨벤션)
   getPropertyName: function(data) {
@@ -49,6 +73,31 @@ var HeaderFooterMapper = {
     var cf = data && data.homepage && data.homepage.customFields;
     if (cf && cf.property && cf.property.nameEn) return cf.property.nameEn;
     return (data && data.property && data.property.nameEn) || '';
+  },
+
+  // 핵심메시지(con1 동그라미) 글씨·사진 — index / main 공용.
+  // 백오피스 핵심메시지(index.sections[0].signature) 값이 우선이고, 비어 있을 때만
+  // 예전 임포트가 원본 값을 담아 둔 칸으로 채운다.
+  //   글씨 → customFields.property.nameEn (원본 필기체)
+  //   사진 → customFields.property.images 의 외경 (원본 소개 페이지의 같은 동그라미 사진)
+  getCon1Content: function(data) {
+    var cf = (data && data.homepage && data.homepage.customFields) || {};
+    var sections = cf.pages && cf.pages.index && cf.pages.index.sections;
+    var signature = (sections && sections[0] && sections[0].signature) || {};
+    var property = cf.property || {};
+
+    var images = signature.images || [];
+    if (!images.length) {
+      images = (property.images || []).filter(function(img) {
+        return img && img.category === 'property_exterior' && img.url;
+      });
+    }
+    var selected = images.find(function(img) { return img.isSelected; });
+
+    return {
+      title: signature.title || property.nameEn || '',
+      imageUrl: (selected && selected.url) || (images[0] && images[0].url) || ''
+    };
   },
 
   // 객실 유형 + 구조 조합 (예: "독채형/분리형/ 침대룸2 거실 주방 화장실2")
@@ -86,9 +135,46 @@ var HeaderFooterMapper = {
     link.href = selectedLogo.url;
   },
 
+  // MAPPER: homepage.socialLinks.{facebook|instagram|blog|youtube} → [data-homepage-socialLinks-{platform}]
+  //
+  // 값이 있으면 href(+target=_blank rel=noopener) + 노출, 없으면(null·빈 문자열·공백·키 없음) 숨긴다.
+  // 마크업은 매핑 전 깜빡임이 없도록 `.hidden-social-link`(숨김) 상태로 시작한다.
+  // 헤더 네이버 N 로고 버튼은 blog 값을 쓴다(어드민 blog 칸에 네이버 플레이스 주소를 넣는다).
+  // 인스타그램 버튼은 instagram 값. facebook / youtube 는 L형 헤더에 마크업이 없어 매칭 요소가 0개다.
+  // 같은 버튼이 헤더 줄(481px 이상)과 메뉴 패널 `.menu_sns`(480px 이하) 두 곳에 있다.
+  // 래퍼([data-social-wrap])는 안에 보이는 버튼이 하나도 없으면 줄째 숨긴다(margin-top 만 남지 않게).
+  // 버튼이 하나라도 보이면 루트에 data-social="on", 아니면 "off" 를 찍는다(레이아웃 보정 CSS 기준 — :has 대신).
+  mapSocialLinks: function(data) {
+    var socialLinks = (data && data.homepage && data.homepage.socialLinks) || {};
+    var anyOn = false;
+    ['facebook', 'instagram', 'blog', 'youtube'].forEach(function(platform) {
+      var url = consultText(socialLinks[platform]);
+      document.querySelectorAll('[data-homepage-socialLinks-' + platform + ']').forEach(function(el) {
+        if (!url) {
+          el.classList.add('hidden-social-link');
+          el.setAttribute('href', '#!');
+          return;
+        }
+        el.setAttribute('href', url);
+        el.setAttribute('target', '_blank');
+        el.setAttribute('rel', 'noopener');
+        el.classList.remove('hidden-social-link');
+        anyOn = true;
+      });
+    });
+    document.querySelectorAll('[data-social-wrap]').forEach(function(wrap) {
+      var hasVisible = Array.prototype.some.call(wrap.querySelectorAll('a'), function(a) {
+        return !a.classList.contains('hidden-social-link');
+      });
+      wrap.classList.toggle('hidden-social-link', !hasVisible);
+    });
+    document.documentElement.setAttribute('data-social', anyOn ? 'on' : 'off');
+  },
+
   mapHeader: function(data) {
     if (!data) return;
     this.mapFavicon(data);
+    this.mapSocialLinks(data);
     if (!data.property) return;
 
     // enabled 값 안전하게 접근
@@ -100,13 +186,9 @@ var HeaderFooterMapper = {
                                     data.homepage.customFields.pages.nearbyAttractions.sections[0] &&
                                     data.homepage.customFields.pages.nearbyAttractions.sections[0].enabled) !== false;
 
-    var layoutMapEnabled = (data.homepage &&
-                            data.homepage.customFields &&
-                            data.homepage.customFields.pages &&
-                            data.homepage.customFields.pages.layoutMap &&
-                            data.homepage.customFields.pages.layoutMap.sections &&
-                            data.homepage.customFields.pages.layoutMap.sections[0] &&
-                            data.homepage.customFields.pages.layoutMap.sections[0].enabled) !== false;
+    // layout-map.html 의 404 기준과 같은 판정 (BaseMapper.isLayoutMapEnabled)
+    // ⚠️ 대메뉴 ROOMS 자체는 링크가 아니라 서브메뉴 토글(javascript:void(0))이라 이동처를 바꿀 것이 없다.
+    var layoutMapEnabled = BaseMapper.isLayoutMapEnabled(data);
 
     // 1. 로고 이미지 매핑
     var logoElement = document.querySelector('[data-logo]');
@@ -282,6 +364,11 @@ var HeaderFooterMapper = {
     var ybsId = data.property.ybsId;
     var ybsUrl = 'https://rev.yapen.co.kr/external?ypIdx=';
 
+    // 예약 버튼 위 「특가」 배지도 YBS 가 켜진 숙소만 (B·D·J 와 같은 운영 규칙)
+    document.querySelectorAll('[data-ybs-badge]').forEach(function(badge) {
+      badge.style.display = ybsId ? '' : 'none';
+    });
+
     ybsButtons.forEach(function(button) {
       var link = button.querySelector('a');
 
@@ -346,10 +433,45 @@ var HeaderFooterMapper = {
     });
   },
 
+  // MAPPER: customFields.footer.ruralStayMark → [data-footer-rural-stay-mark] (로고 아래, 연락처 정보 위)
+  // 농어촌민박사업자 이미지가 있을 때만 노출하고, 없으면 숨겨 기존 푸터와 같다.
+  // 프리뷰는 같은 페이지에서 다시 매핑하므로 매번 표시 상태를 되돌린다.
+  mapRuralStayMark: function(data) {
+    var cf = (data && data.homepage && data.homepage.customFields) || {};
+    var footerMarks = (cf.footer || {});
+    var marks = Array.isArray(footerMarks.ruralStayMarks)
+      ? footerMarks.ruralStayMarks.slice(0, 3)
+      : [footerMarks.ruralStayMark];
+    var markUrl = marks.some(function (mark) { return mark && mark.url; });
+
+    document.querySelectorAll('[data-footer-rural-stay-mark-wrap]').forEach(function (wrap) {
+      wrap.style.display = markUrl ? '' : 'none';
+    });
+    document.querySelectorAll('[data-footer-rural-stay-mark-wrap]').forEach(function (wrap) {
+      var images = wrap.querySelectorAll('[data-footer-rural-stay-mark]');
+      var count = marks.filter(function (mark) { return mark && mark.url; }).length;
+      images.forEach(function (img, index) {
+        var mark = marks[index];
+        var url = mark && mark.url ? String(mark.url) : '';
+        img.style.display = url ? 'inline-block' : 'none';
+        img.style.maxWidth = count > 1 ? 'calc((100% - ' + 12 * (count - 1) + 'px) / ' + count + ')' : '';
+        img.style.marginLeft = url && marks.slice(0, index).some(function (prev) { return prev && prev.url; }) ? '12px' : '';
+        if (!url) {
+          img.removeAttribute('src');
+          return;
+        }
+        img.src = url;
+        img.alt = (mark.description && String(mark.description).trim()) || '농어촌민박사업자';
+      });
+    });
+  },
+
   mapFooter: function(data) {
+    mapFooterCalendar(data);
     if (!data || !data.property) return;
 
     this.mapCopyright(data);
+    this.mapRuralStayMark(data);
 
     var businessInfo = data.property.businessInfo || {};
     var phones = getPhoneListSafe(data.property.contactPhone);
